@@ -1,6 +1,8 @@
 import { openDB } from "idb";
 import { uid, type Project, type Draft, type Job } from "../api";
 import { register, forget, blobURL } from "./urls";
+import { mapTime } from "./sync";
+import { recognize } from "./speech";
 import { build, ingest, detect } from "./media";
 
 import { libraryName } from "./scope";
@@ -230,15 +232,85 @@ export async function execute(job: Job, show: (j: Job) => void) {
         state: "done",
         progress: 100,
         message: "Complete",
-        result: { ...result, files: Array.from(result.files.keys()) },
+        result: {
+          ...result,
+          revision: p.revision,
+          files: Array.from(result.files.keys()),
+        },
       };
       tick(99, "Saving video in this browser");
       await commit(p, files, done);
       return done;
     }
-    if (job.kind === "media" && file)
+    const synchronize = async (shots: boolean, replacement?: Blob) => {
+      if (d.timingLocked) throw Error("Unlock manual timings first.");
+      if (d.voice && d.syncMode === "smart")
+        await recognize(
+          d,
+          replacement ??
+            (await (await db).get("files", p.id + "/" + d.voice.file)),
+          tick,
+          controller.signal,
+        );
+      tick(76, "Matching script");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const old = d.clips;
+      const before = d.captions;
+      build(d, shots, tick);
+      if (params.has("segment")) {
+        const i = Number(params.get("segment"));
+        if (!old[i] || d.clips.length !== old.length)
+          throw Error(
+            "Shot count changed. Use Re-Sync for the entire project.",
+          );
+        const from = old.slice(0, i).reduce((t, c) => t + c.seconds, 0),
+          until = from + old[i].seconds;
+        const at = d.clips.slice(0, i).reduce((t, c) => t + c.seconds, 0);
+        const cut = d.clips[i],
+          delta = cut.seconds - old[i].seconds;
+        const captions = d.captions
+          .filter(
+            (a) => a.start >= at - 1e-7 && a.start < at + cut.seconds - 1e-7,
+          )
+          .map((a) => mapTime(a, (t) => t + from - at));
+        d.captions = [
+          ...before.filter((a) => a.end <= from + 1e-7),
+          ...captions,
+          ...before
+            .filter((a) => a.start >= until - 1e-7)
+            .map((a) => mapTime(a, (t) => t + delta)),
+        ];
+        d.clips = old.map((c, k) => (k === i ? { ...cut, id: c.id } : c));
+        d.timing = "Shot " + (i + 1) + " · " + d.timing;
+      }
+      if (replacement && old.length === d.clips.length)
+        d.clips = d.clips.map((c, i) =>
+          old[i].voiceText === c.voiceText
+            ? {
+                ...old[i],
+                seconds: c.seconds,
+                confidence: c.confidence,
+                sourceStart: c.sourceStart,
+                sourceEnd: c.sourceEnd,
+                cueOffset: c.cueOffset,
+                cueReview: c.cueReview,
+                cueEstimated: c.cueEstimated,
+              }
+            : c,
+        );
+    };
+    if (job.kind === "media" && file) {
       await ingest(p, file, params, files, tick);
-    else if (job.kind === "extract-panels") {
+      if (params.get("role") === "voice" && d.clips.length) {
+        if (d.linked && !d.timingLocked && d.autoMatch !== false)
+          await synchronize(true, file);
+        else {
+          d.linked = false;
+          d.clips = d.clips.map((c) => ({ ...c, sourceStart: undefined }));
+          d.timing = "Voice replaced · Check timing";
+        }
+      }
+    } else if (job.kind === "extract-panels") {
       d.clips = [];
       d.panels = [];
       for (const [i, page] of d.pages.entries()) {
@@ -250,7 +322,7 @@ export async function execute(job: Job, show: (j: Job) => void) {
         bitmap.close();
       }
     } else if (["generate-timeline", "align-script"].includes(job.kind))
-      build(d, job.kind === "generate-timeline");
+      await synchronize(job.kind === "generate-timeline" || !!d.linked);
     else throw Error("Unavailable in browser mode");
     tick(98, "Saving edits");
     await commit(p, files);

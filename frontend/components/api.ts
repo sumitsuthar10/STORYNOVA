@@ -23,6 +23,12 @@ export type Track = {
   mute: boolean;
 };
 export type Clip = {
+  sourceStart?: number;
+  confidence?: number;
+  cueOffset?: number;
+  cueReview?: boolean;
+  cueEstimated?: boolean;
+  sourceEnd?: number;
   match?: string;
   tone?: string;
   cue?: string;
@@ -43,8 +49,21 @@ export type Clip = {
   focus: [number, number];
   overlay: string;
 };
-export type Caption = { start: number; end: number; text: string };
+export type Caption = {
+  id?: string;
+  words?: Caption[];
+  start: number;
+  end: number;
+  text: string;
+};
 export type Draft = {
+  automaticTimeline?: boolean | "pending";
+  syncMode?: "smart" | "fast" | "manual";
+  speechLanguage?: string;
+  linked?: boolean;
+  timingLocked?: boolean;
+  karaoke?: boolean;
+  transcriptLanguage?: string;
   title: string;
   series: string;
   size: number;
@@ -56,6 +75,7 @@ export type Draft = {
   intensity: number;
   script: string;
   panelNotes?: string;
+  panelStyles?: Record<string, string>;
   usePanelTimes?: boolean;
   pages: Page[];
   panels: Panel[];
@@ -96,6 +116,7 @@ export type Job = {
   started: number;
   updated: number;
   result: {
+    revision?: number;
     files?: string[];
     encoder?: string;
     seconds?: number;

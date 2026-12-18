@@ -204,7 +204,8 @@ export function caption(x: Context, c: Clip, d: Draft, t: number) {
   x.textAlign = "center";
   x.textBaseline = "middle";
   x.font = "bold " + font + "px " + JSON.stringify(d.font) + ", sans-serif";
-  const text = (s: string, y: number) => {
+  const text = (s: string, y: number, active = -1) => {
+    let offset = 0;
     const lines = [""];
     for (const word of s.split(/\s+/)) {
       const last = lines.at(-1)!;
@@ -231,6 +232,21 @@ export function caption(x: Context, c: Clip, d: Draft, t: number) {
       x.strokeText(line, w / 2, py, w * 0.9);
       x.fillStyle = d.color;
       x.fillText(line, w / 2, py, w * 0.9);
+      const words = line.split(" "),
+        j = active - offset;
+      if (j >= 0 && j < words.length) {
+        const before = j ? words.slice(0, j).join(" ") + " " : "";
+        x.fillStyle = "#ffda55";
+        x.fillText(
+          words[j],
+          w / 2 -
+            x.measureText(line).width / 2 +
+            x.measureText(before).width +
+            x.measureText(words[j]).width / 2,
+          py,
+        );
+      }
+      offset += words.length;
     });
   };
   if (c.overlay) text(c.overlay, 0.08);
@@ -239,6 +255,9 @@ export function caption(x: Context, c: Clip, d: Draft, t: number) {
     text(
       line.text,
       d.position === "Bottom" ? 0.88 : d.position === "Top" ? 0.12 : 0.5,
+      d.karaoke && line.words?.map((w) => w.text).join(" ") === line.text
+        ? line.words?.findIndex((w) => w.start <= t && t < w.end)
+        : -1,
     );
   x.restore();
 }

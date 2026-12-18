@@ -33,7 +33,13 @@ export function SceneControls({
           selected ? Object.keys(styles) : ["Custom", ...Object.keys(styles)]
         }
         on={(name) => {
-          if (styles[name]) change(styles[name]);
+          if (styles[name])
+            change({
+              ...styles[name],
+              cueReview: false,
+              cueEstimated: false,
+              cueOffset: 0,
+            });
         }}
       />
       <Pick
@@ -49,7 +55,9 @@ export function SceneControls({
         label="Sound cue"
         value={c.cue || "None"}
         options={["None", "Heartbeat", "Bass impact", "Chime"]}
-        on={(cue) => change({ cue })}
+        on={(cue) =>
+          change({ cue, cueReview: false, cueEstimated: false, cueOffset: 0 })
+        }
       />
       {c.cue && c.cue !== "None" && (
         <label>

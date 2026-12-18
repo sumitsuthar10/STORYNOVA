@@ -126,7 +126,37 @@ async function mix(d: Draft, id: string, seconds: number) {
         high.gain.setTargetAtTime(treble, start, 0.01);
         start += clip.seconds;
       }
-      node.connect(low).connect(high).connect(gain);
+      low.connect(high).connect(gain);
+      if (
+        d.linked &&
+        d.clips.length &&
+        d.clips.every((c) => c.sourceStart != null)
+      ) {
+        gain.connect(bus);
+        let t = 0;
+        for (const c of d.clips) {
+          const part = ctx.createBufferSource(),
+            pace = d.pace ?? 1;
+          part.buffer = node.buffer;
+          part.playbackRate.value = pace;
+          part.connect(low);
+          const from = c.sourceStart!,
+            delay = Math.max(0, (track.trim - from) / pace);
+          if (delay < c.seconds && from < track.length) {
+            part.start(t + delay, Math.max(track.trim, from));
+            part.stop(
+              t +
+                Math.min(
+                  c.seconds,
+                  ((c.sourceEnd ?? track.length) - from) / pace,
+                ),
+            );
+          }
+          t += c.seconds;
+        }
+        return;
+      }
+      node.connect(low);
     } else node.connect(gain);
     gain.connect(bus);
     node.start(track.start, track.trim);
@@ -138,13 +168,14 @@ async function mix(d: Draft, id: string, seconds: number) {
   for (const c of d.clips) {
     const v = c.cueVolume ?? 0.25,
       end = start + c.seconds;
+    const cue = start + Math.min(c.cueOffset ?? 0, c.seconds);
     if (c.cue === "Heartbeat")
-      for (let t = start; t < end; t += 0.93) {
+      for (let t = cue; t < end; t += 0.93) {
         sound(ctx, t, 80, v, 0.32, end);
         sound(ctx, t + 0.19, 95, v * 0.6, 0.23, end);
       }
-    if (c.cue === "Bass impact") sound(ctx, start, 84, v, 0.8, end);
-    if (c.cue === "Chime") sound(ctx, start, 800, v * 0.6, 1, end);
+    if (c.cue === "Bass impact") sound(ctx, cue, 84, v, 0.8, end);
+    if (c.cue === "Chime") sound(ctx, cue, 800, v * 0.6, 1, end);
     start = end;
   }
   return ctx.startRendering();
@@ -226,7 +257,7 @@ export async function encode(
     let current = 0,
       start = 0,
       audioStart = 0;
-    const count = Math.round(seconds * fps);
+    const count = Math.ceil(seconds * fps - 1e-7);
     const panels = new Map(d.panels.map((p) => [p.id, p]));
     for (const c of d.clips) {
       const panel = panels.get(c.panel)!;
@@ -235,7 +266,7 @@ export async function encode(
       );
       const end = start + c.seconds;
       try {
-        while (current < Math.round(end * fps)) {
+        while (current < Math.ceil(end * fps - 1e-7)) {
           const t = current / fps,
             local = Math.max(0, t - start);
           if (current % 4 === 0) {

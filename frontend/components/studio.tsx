@@ -230,7 +230,8 @@ function New() {
           />
         </div>
         <Button disabled={busy} onClick={create}>
-          Continue to pages <ArrowRight />
+          {deviceMode ? "Open Quick Create" : "Continue to pages"}{" "}
+          <ArrowRight />
         </Button>
       </article>
     </section>

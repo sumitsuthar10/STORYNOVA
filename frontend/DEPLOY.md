@@ -39,3 +39,11 @@ docker run -d -e CLERK_PUBLISHABLE_KEY --name storynova --restart unless-stopped
 Clerk manages sign-in. The Node server checks Clerk sessions and maps each identity to a workspace in SQLite. The editor keeps projects in browser storage. Signing out leaves local files on disk. Use separate browser profiles on shared devices. Clearing site data or changing browsers, domains or Clerk instances can make a library inaccessible. Keep source backups.
 
 Document account deletion, privacy and retention before launch. Keep the database private and exclude it and .env from release packages. Do not expose the desktop worker.
+
+## Browser synchronization
+
+Quick Create builds an editable timeline. Choose Preview to play the rendered cut or Export to create a file. Existing timelines stay unchanged until a user rebuilds them. Duplicate a project before rebuilding if it contains manual cuts.
+
+Fast Sync estimates timing from audio pauses and word counts. Manual Sync starts with independent tracks. Smart Sync asks before running Whisper Tiny locally and uses word timestamps in preference to pasted times. The app serves the Transformers.js 3.8.1 runtime and ONNX WebAssembly files from /assets/. Keep these files together with the worker and serve over HTTPS or localhost. The first use needs access to Hugging Face model files and roughly 150 MB of available storage. Model cache availability depends on browser settings. A model download sends a request to the model host. The worker processes the audio on the device.
+
+For reliable panel mapping, use a numbered heading such as `[Panel 2]`, a `Narration:` line and optional `Editing:` and `Subtitle:` lines. For a timed sound, try `Editing: Bass impact on "thunder"`. Unmatched keywords trigger at the cut and are flagged. Match percentages describe script word overlap, not the probability of a correct transcription. Check weak matches, especially for Hindi and mixed speech. Very long recordings can exceed browser memory during decoding or export.

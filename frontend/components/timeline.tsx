@@ -12,7 +12,16 @@ import {
   Unlock,
   ArrowRight,
 } from "lucide-react";
-import { Draft, Clip, useEditor, source, uid, time, total } from "./api";
+import {
+  deviceMode,
+  Draft,
+  Clip,
+  useEditor,
+  source,
+  uid,
+  time,
+  total,
+} from "./api";
 import { Pick, Crop, Sound } from "./widgets";
 
 export function Timeline({
@@ -28,20 +37,35 @@ export function Timeline({
   player: React.ReactElement | null;
   go: (n: number) => void;
 }) {
-  const { index, select, zoom, scale } = useEditor();
+  const { index, select, zoom: density, scale } = useEditor();
   const i = Math.min(index, d.clips.length - 1),
     c = d.clips[i],
     panel = d.panels.find((p) => p.id === c.panel)!;
-  const [pos, seek] = useState(0),
+  const [pos, seek] = useState(() =>
+      d.clips.slice(0, i).reduce((t, c) => t + c.seconds, 0),
+    ),
     [locked, lock] = useState(false),
     [snap, toggle] = useState(true),
     [showVideo, video] = useState(!!player);
+  const scroll = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState(0);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) =>
+      setAvailable(entry.contentRect.width),
+    );
+    observer.observe(scroll.current!);
+    return () => observer.disconnect();
+  }, []);
+  const zoom = Math.max(density, (available - 2) / total(d));
   const length = total(d),
     start = d.clips.slice(0, i).reduce((a, b) => a + b.seconds, 0);
   const vid = useRef<HTMLVideoElement | null>(null),
     wrap = useRef<HTMLDivElement>(null);
   const ends: number[] = [];
   for (const clip of d.clips) ends.push((ends.at(-1) || 0) + clip.seconds);
+  useEffect(() => {
+    if (pos < start || pos >= ends[i]) seek(start);
+  }, [i, start, c.seconds]);
   function focus(n: number) {
     const t = Math.max(0, Math.min(n, length));
     seek(t);
@@ -76,8 +100,23 @@ export function Timeline({
       clips: d.clips.flatMap((x) =>
         x === c
           ? [
-              { ...c, seconds: first },
-              { ...c, id: uid(), seconds: c.seconds - first },
+              {
+                ...c,
+                seconds: first,
+                sourceEnd:
+                  c.sourceStart == null
+                    ? undefined
+                    : c.sourceStart + first * (d.pace ?? 1),
+              },
+              {
+                ...c,
+                id: uid(),
+                sourceStart:
+                  c.sourceStart == null
+                    ? undefined
+                    : c.sourceStart + first * (d.pace ?? 1),
+                seconds: c.seconds - first,
+              },
             ]
           : [x],
       ),
@@ -145,7 +184,12 @@ export function Timeline({
               <>
                 <div
                   className="screen"
-                  style={{ aspectRatio: d.ratio.replace(":", "/") }}
+                  style={
+                    {
+                      aspectRatio: d.ratio.replace(":", "/"),
+                      "--canvasRatio": d.ratio.replace(":", "/"),
+                    } as React.CSSProperties
+                  }
                   onClick={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
                     patch({
@@ -239,6 +283,19 @@ export function Timeline({
           <h3>
             Shot {i + 1} · Panel {d.panels.indexOf(panel) + 1}
           </h3>
+          {c.cue && c.cue !== "None" && (c.cueReview || c.cueEstimated) && (
+            <small>
+              {c.cueReview
+                ? c.cue + " plays at the start of this shot."
+                : c.cue + " timing is estimated from the narration."}
+            </small>
+          )}
+          {c.confidence != null && (
+            <small className={c.confidence < 0.75 ? "warn" : ""}>
+              {Math.round(c.confidence * 100)}% words matched
+              {c.confidence < 0.75 ? " · Check narration" : ""}
+            </small>
+          )}
           {c.match && (
             <p
               className={
@@ -433,6 +490,16 @@ export function Timeline({
       <article className="tracks">
         <div className="row">
           <h3>Timeline</h3>
+          {deviceMode && (
+            <button
+              aria-pressed={!!d.linked}
+              className={d.linked ? "chosen" : ""}
+              disabled={!!d.timingLocked}
+              onClick={() => edit({ linked: !d.linked })}
+            >
+              {d.linked ? "Linked" : "Unlinked"}
+            </button>
+          )}
           <button title="Lock visual track" onClick={() => lock(!locked)}>
             {locked ? <Lock /> : <Unlock />}
           </button>
@@ -472,19 +539,40 @@ export function Timeline({
           </label>
           <button
             title="Zoom out"
-            onClick={() => scale(Math.max(4, zoom / 1.5))}
+            onClick={() => scale(Math.max(4, density / 1.5))}
           >
             <Minus />
           </button>
           <button
             title="Zoom in"
-            onClick={() => scale(Math.min(220, zoom * 1.5))}
+            onClick={() => scale(Math.min(2000, zoom * 1.5))}
           >
             <Plus />
           </button>
         </div>
-        <div className="scroll">
+        <div className="scroll" ref={scroll}>
           <div className="lanes" style={{ width: pixels }}>
+            <div
+              className="timeRuler"
+              onClick={(e) =>
+                jump(
+                  (e.clientX - e.currentTarget.getBoundingClientRect().left) /
+                    zoom,
+                )
+              }
+            >
+              {Array.from(
+                { length: Math.ceil(length / Math.ceil(70 / zoom)) },
+                (_, i) => (
+                  <span
+                    key={i}
+                    style={{ left: i * Math.ceil(70 / zoom) * zoom }}
+                  >
+                    {time(i * Math.ceil(70 / zoom))}
+                  </span>
+                ),
+              )}
+            </div>
             <div className="shots">
               {d.clips.map((a, k) => (
                 <div
@@ -502,10 +590,21 @@ export function Timeline({
                     title={"Shot " + (k + 1)}
                     onClick={() => jump(ends[k] - a.seconds + 0.001)}
                   >
-                    <Crop
-                      id={id}
-                      panel={d.panels.find((p) => p.id === a.panel)!}
-                    />
+                    {Array.from(
+                      {
+                        length: Math.min(
+                          12,
+                          Math.max(1, Math.round((a.seconds * zoom) / 90)),
+                        ),
+                      },
+                      (_, tile) => (
+                        <Crop
+                          key={tile}
+                          id={id}
+                          panel={d.panels.find((p) => p.id === a.panel)!}
+                        />
+                      ),
+                    )}
                     <b>
                       {k + 1} · {a.seconds.toFixed(1)}s
                     </b>
@@ -557,14 +656,60 @@ export function Timeline({
               <button
                 className="audioLane"
                 style={{
-                  width: Math.min(
-                    pixels,
-                    ((d.voice.length - d.voice.trim) / (d.pace ?? 1)) * zoom,
-                  ),
+                  width: d.linked
+                    ? pixels
+                    : Math.min(
+                        pixels,
+                        ((d.voice.length - d.voice.trim) / (d.pace ?? 1)) *
+                          zoom,
+                      ),
+                  marginLeft: d.linked ? 0 : d.voice.start * zoom,
                 }}
                 onClick={() => go(5)}
               >
-                Narration · {d.voice.name}
+                <svg
+                  className="audioPeaks"
+                  viewBox="0 0 1600 40"
+                  preserveAspectRatio="none"
+                  aria-hidden
+                >
+                  <path
+                    stroke="currentColor"
+                    d={d.voice.peaks
+                      ?.map((_, j, peaks) => {
+                        const track = d.voice!,
+                          t =
+                            ((j + 0.5) / peaks.length) *
+                            (d.linked
+                              ? length
+                              : (track.length - track.trim) / (d.pace ?? 1));
+                        const k = d.linked
+                          ? ends.findIndex((end) => end > t)
+                          : -1;
+                        const src =
+                          k < 0
+                            ? track.trim + t * (d.pace ?? 1)
+                            : (d.clips[k].sourceStart ?? track.trim) +
+                              (t - (ends[k - 1] || 0)) * (d.pace ?? 1);
+                        const p =
+                          src >= (d.clips[k]?.sourceEnd ?? Infinity)
+                            ? 0
+                            : peaks[
+                                Math.floor((src / track.length) * peaks.length)
+                              ] || 0;
+                        return (
+                          "M" +
+                          (j * 1600) / peaks.length +
+                          " " +
+                          (20 - p * 20) +
+                          "v" +
+                          p * 40
+                        );
+                      })
+                      .join("")}
+                  />
+                </svg>
+                <span>Narration · {d.voice.name}</span>
               </button>
             )}
             {d.music && (
@@ -608,7 +753,9 @@ export function Timeline({
         )}
         <p>
           Drag shots to reorder. Drag the right edge to change duration.
-          Captions and audio keep their timestamps.
+          {d.linked
+            ? "Linked moves include narration and captions."
+            : "Captions and audio keep their timestamps."}
         </p>
       </article>
     </>

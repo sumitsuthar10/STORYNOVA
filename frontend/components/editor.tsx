@@ -1,6 +1,9 @@
+import { build } from "./device/media";
 import { ScriptDesk } from "./script-desk";
+import { speechHints } from "./device/speech";
+import { linkedCaptions, mapTime } from "./device/sync";
+import { needsRebuild, plannedShots } from "./device/sync";
 import { panelPlan } from "./panel-plan";
-import { PanelBox } from "./panel-box";
 import { Storyboard, tones } from "./scenes";
 import { useEffect, useState, useRef, useMemo } from "react";
 import {
@@ -43,7 +46,7 @@ import {
   useEditor,
 } from "./api";
 import { Button } from "./ui/button";
-import { Pick, Drop, Sound, Panels, audioTypes } from "./widgets";
+import { Pick, Drop, Crop, Sound, Panels, audioTypes } from "./widgets";
 import { Timeline } from "./timeline";
 
 const stages = [
@@ -98,27 +101,76 @@ export function Editor({ id }: { id: string }) {
     <p>Opening your project…</p>
   );
 }
+// Older projects have no ownership flag. Only adopt a timeline that still
+// matches its generated shots and subtitles, ignoring generated IDs.
+function initialDraft(d: Draft): Draft {
+  if (
+    !deviceMode ||
+    d.automaticTimeline != null ||
+    !d.linked ||
+    !d.clips.length ||
+    needsRebuild(d)
+  )
+    return d;
+  const copy = { ...d, clips: [] };
+  try {
+    build(copy, true);
+    const tracks = (x: Draft) =>
+      JSON.stringify([x.clips, x.captions], (key, value) =>
+        key === "id" ? undefined : value,
+      );
+    if (tracks(copy) === tracks(d)) return { ...d, automaticTimeline: true };
+  } catch {
+    /* Keep unrecognized timelines untouched. */
+  }
+  return d;
+}
 function Workspace({ initial }: { initial: Project }) {
   const id = initial.id,
     base = "projects/" + id;
-  const [d, set] = useState(initial.data),
+  const [d, set] = useState(() => initialDraft(initial.data)),
     [step, go] = useState(() =>
-      initial.data.clips.length
-        ? 4
-        : (initial.data.script || initial.data.panelNotes) &&
-            initial.data.panels.length
-          ? 3
-          : initial.data.voice
-            ? 2
-            : 0,
+      deviceMode && (!initial.data.clips.length || needsRebuild(initial.data))
+        ? 8
+        : initial.data.clips.length
+          ? 4
+          : (initial.data.script || initial.data.panelNotes) &&
+              initial.data.panels.length
+            ? 3
+            : initial.data.voice
+              ? 2
+              : 0,
     );
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [step]);
   const plan = useMemo(
     () => panelPlan(d),
-    [d.panelNotes, d.script, d.panels, d.pace, d.voice, d.usePanelTimes],
+    [
+      d.panelNotes,
+      d.script,
+      d.panels,
+      d.pace,
+      d.voice,
+      d.usePanelTimes,
+      d.syncMode,
+    ],
   );
+  const repair = deviceMode && needsRebuild(d);
+  const count = useMemo(
+    () => (deviceMode ? plannedShots(d, plan) : 0),
+    [plan, d.panels, d.script],
+  );
+  const shotLabel = count + (count === 1 ? " shot" : " shots");
+  const ready =
+    deviceMode &&
+    d.automaticTimeline === true &&
+    !!d.clips.length &&
+    !!d.voice &&
+    !repair &&
+    (d.syncMode ?? "fast") === "fast" &&
+    !!count &&
+    !d.timingLocked;
   const [board, showBoard] = useState(false);
   const [status, label] = useState("Saved"),
     [busy, wait] = useState(""),
@@ -144,12 +196,130 @@ function Workspace({ initial }: { initial: Project }) {
     undo = useRef<Draft[]>([]),
     redo = useRef<Draft[]>([]);
   const { select } = useEditor();
-  function edit(patch: Partial<Draft>, remember = true) {
-    if (remember) {
+  function edit(patch: Partial<Draft>, remember = true, imported = false) {
+    const prior = current.current;
+    watch(undefined);
+    if (remember && deviceMode) {
+      if (
+        prior.timingLocked &&
+        patch.captions &&
+        patch.captions.some(
+          (a, i) =>
+            a.start !== prior.captions[i]?.start ||
+            a.end !== prior.captions[i]?.end,
+        )
+      ) {
+        warn("Unlock manual timings in Quick Create first.");
+        return;
+      }
+      if (
+        patch.voice &&
+        (patch.voice.trim < 0 || patch.voice.trim >= patch.voice.length)
+      ) {
+        warn("Trim must stay inside the recording.");
+        return;
+      }
+      if (patch.voice === null) patch.linked = false;
+
+      const timingChange =
+        patch.clips &&
+        (patch.clips.length !== prior.clips.length ||
+          patch.clips.some(
+            (c, i) =>
+              c.id !== prior.clips[i].id ||
+              c.seconds !== prior.clips[i].seconds,
+          ));
+      const trim =
+        patch.voice && prior.voice
+          ? (patch.voice.trim - prior.voice.trim) / (prior.pace ?? 1)
+          : 0;
+      if (prior.timingLocked && (timingChange || trim || patch.pace != null)) {
+        warn("Unlock manual timings in Quick Create first.");
+        return;
+      }
+      if (prior.linked && timingChange && patch.clips && !patch.captions)
+        patch.captions = linkedCaptions(prior, patch.clips);
+      if (trim && prior.linked && prior.clips.length) {
+        const t = (x: number) => Math.max(0, x - trim);
+        let start = 0;
+        const clips = prior.clips
+          .map((c, i) => {
+            const from = start;
+            start += c.seconds;
+            const seconds = t(start) - (i ? t(from) : 0);
+            return {
+              ...c,
+              cueOffset: Math.max(0, (c.cueOffset ?? 0) + seconds - c.seconds),
+              seconds,
+              sourceStart:
+                (c.sourceStart ?? 0) +
+                (c.seconds - seconds) * (prior.pace ?? 1),
+            };
+          })
+          .filter((c) => c.seconds > 0);
+        if (!clips.length || clips[0].seconds < 0.1) {
+          warn("Trim leaves too little time for the first shot.");
+          return;
+        }
+        patch.clips = clips;
+        patch.captions = prior.captions
+          .map((a) =>
+            a.words?.map((w) => w.text).join(" ") === a.text
+              ? mapTime(a, t)
+              : mapTime({ ...a, words: undefined }, t),
+          )
+          .filter((a) => a.end > a.start)
+          .map((a) =>
+            a.words?.length
+              ? { ...a, text: a.words.map((w) => w.text).join(" ") }
+              : a,
+          );
+      }
+    }
+    if (remember && !imported) {
       undo.current = [...undo.current.slice(-39), current.current];
       redo.current = [];
     }
-    const next = { ...current.current, ...patch };
+    const next = remember ? { ...current.current, ...patch } : (patch as Draft);
+    if (deviceMode && remember) {
+      if (patch.clips || patch.captions || patch.linked === false)
+        next.automaticTimeline = false;
+      const changed =
+        imported ||
+        [
+          "script",
+          "panelNotes",
+          "panelStyles",
+          "style",
+          "syncMode",
+          "usePanelTimes",
+          "timingLocked",
+          "karaoke",
+        ].some((key) => key in patch);
+      if (
+        (step === 8 || next.automaticTimeline) &&
+        changed &&
+        !next.timingLocked &&
+        next.voice &&
+        next.panels.length &&
+        (next.script.trim() || next.panelNotes?.trim()) &&
+        (!next.clips.length || next.automaticTimeline) &&
+        !needsRebuild(next) &&
+        (next.syncMode ?? "fast") === "fast"
+      ) {
+        const draft = { ...next, autoMatch: true };
+        try {
+          build(draft, true);
+          Object.assign(next, draft);
+          select(0);
+          warn("");
+        } catch (error) {
+          next.automaticTimeline = "pending";
+          // A partially typed block must never replace the last valid timeline.
+          warn(error instanceof Error ? error.message : String(error));
+        }
+      }
+    }
     current.current = next;
     set(next);
     label("Saving…");
@@ -231,7 +401,13 @@ function Workspace({ initial }: { initial: Project }) {
     api<{ whisper: boolean }>("system/info").then((x) => available(x.whisper));
     api<Job[]>("jobs").then(async (jobs) => {
       const recent = jobs.filter((j) => j.project === id);
-      watch(recent.find((j) => j.result.files));
+      watch(
+        recent.find(
+          (j) =>
+            j.result.files &&
+            (!deviceMode || j.result.revision === initial.revision),
+        ),
+      );
       const active = recent.find((j) =>
         ["queued", "running"].includes(j.state),
       );
@@ -239,6 +415,7 @@ function Workspace({ initial }: { initial: Project }) {
         wait("Resuming job");
         try {
           const done = await follow(active, progress);
+          watch(undefined);
           await reload();
           if (done.result.files) watch(done);
         } finally {
@@ -248,9 +425,35 @@ function Workspace({ initial }: { initial: Project }) {
       }
     });
   }, [id]);
-  async function run(kind: string, files?: File[], role = "art") {
+  async function run(
+    kind: string,
+    files?: File[],
+    role = "art",
+    segment?: number,
+  ) {
     if (busy) return;
     const building = ["generate-timeline", "align-script"].includes(kind);
+    if (deviceMode && building && d.timingLocked) {
+      warn("Unlock manual timings in Quick Create first.");
+      return;
+    }
+    if (
+      deviceMode &&
+      d.syncMode === "smart" &&
+      ((building &&
+        d.voice &&
+        (!d.transcript.length ||
+          d.transcriptLanguage !== speechHints(d).key)) ||
+        (role === "voice" &&
+          d.linked &&
+          d.clips.length &&
+          d.autoMatch !== false &&
+          !d.timingLocked)) &&
+      !confirm(
+        "Run Whisper Tiny locally? The first use downloads about 80 MB of model files plus 22 MB of runtime. Allow 150 MB of storage. Audio stays on this device.",
+      )
+    )
+      return;
     if (building && plan.error) {
       warn(plan.error);
       go(3);
@@ -265,7 +468,11 @@ function Workspace({ initial }: { initial: Project }) {
           ? "Replace your edited caption timings and text?"
           : kind === "extract-panels"
             ? "Replace panel corrections and clear existing timeline shots?"
-            : "Rebuild and replace the current timeline?",
+            : segment != null
+              ? "Restore this shot from the script and ripple later shots?"
+              : repair
+                ? `Replace ${d.clips.length} saved shots and their captions with ${shotLabel}? This replaces manual timeline edits. Your source files stay unchanged.`
+                : "Rebuild and replace the current timeline?",
       )
     )
       return;
@@ -300,6 +507,7 @@ function Workspace({ initial }: { initial: Project }) {
           pages,
           codec: kind === "render" ? codec : "h264",
         });
+        if (segment != null) params.set("segment", String(segment));
         const j = await api<Job>(
           base + "/" + kind + "?" + params,
           "POST",
@@ -322,14 +530,28 @@ function Workspace({ initial }: { initial: Project }) {
         } else {
           undo.current = [...undo.current.slice(-39), current.current];
           redo.current = [];
+          watch(undefined);
           await reload();
         }
       }
+      if (
+        deviceMode &&
+        (step === 8 || current.current.automaticTimeline) &&
+        kind === "media" &&
+        role !== "music" &&
+        skipped.length < batch.length
+      )
+        edit({}, true, true);
       if (skipped.length)
         warn("Skipped duplicate or empty files · " + skipped.join(", "));
       if (kind === "generate-timeline") {
-        showBoard(!!plan.rows.length);
-        select(0);
+        showBoard(
+          step !== 8 &&
+            step !== 4 &&
+            !!d.panelNotes?.trim() &&
+            !!plan.rows.length,
+        );
+        select(segment ?? 0);
         go(4);
         watch(undefined);
       }
@@ -383,12 +605,12 @@ function Workspace({ initial }: { initial: Project }) {
           }
           edit({
             pace: +v,
-            clips: d.clips.map((c) => ({ ...c, seconds: c.seconds * factor })),
-            captions: d.captions.map((a) => ({
-              ...a,
-              start: a.start * factor,
-              end: a.end * factor,
+            clips: d.clips.map((c) => ({
+              ...c,
+              seconds: c.seconds * factor,
+              cueOffset: (c.cueOffset ?? 0) * factor,
             })),
+            captions: d.captions.map((a) => mapTime(a, (t) => t * factor)),
           });
           watch(undefined);
         }}
@@ -470,6 +692,15 @@ function Workspace({ initial }: { initial: Project }) {
         </Button>
       </div>
       <div className="tabs" role="navigation" aria-label="Editing tools">
+        {deviceMode && (
+          <button
+            className={step === 8 ? "active" : "quickLink"}
+            onClick={() => go(8)}
+          >
+            <Zap />
+            Quick Create
+          </button>
+        )}
         {stages.map((stage, i) => {
           const Icon = icons[i];
           return (
@@ -536,6 +767,287 @@ function Workspace({ initial }: { initial: Project }) {
         disabled={!!busy}
         className={step === 4 ? "cutRoom" : "flow step" + step}
       >
+        {step === 8 && (
+          <div className="quickSync">
+            <div className="row">
+              <h2>Quick Create</h2>
+              <small>
+                {d.panels.length} panels ·{" "}
+                {d.voice ? d.voice.length.toFixed(2) + " s" : "Silent draft"}
+              </small>
+            </div>
+            {repair && (
+              <article className="repairNotice">
+                <strong>
+                  {d.clips.length} saved shots · {d.panels.length} panels
+                </strong>
+                <span>
+                  Panel headings appear in your subtitles. Rebuild from the
+                  saved script and voiceover without uploading again.
+                </span>
+                <button onClick={() => go(4)}>View old timeline</button>
+              </article>
+            )}
+            <div className="syncGrid">
+              <article>
+                <h3>1. Add files</h3>
+                <Pick
+                  label="Reading order for new pages"
+                  value={d.order}
+                  options={["Manga", "Western", "Manhwa"]}
+                  on={(order) => edit({ order })}
+                />
+                <Drop
+                  multi
+                  label={
+                    d.panels.length
+                      ? "Add more pages"
+                      : "Images, PDF, ZIP or CBZ"
+                  }
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.zip,.cbz"
+                  on={mix("art")}
+                />
+                <Drop
+                  label={d.voice ? d.voice.name : "Voiceover"}
+                  accept={audioTypes}
+                  on={mix("voice")}
+                />
+                <Drop
+                  label="Import script"
+                  accept=".txt,.md"
+                  on={mix("script")}
+                />
+              </article>
+              <article>
+                <h3>2. Add your script</h3>
+                <label>
+                  Narration script
+                  <textarea
+                    aria-label="Narration script"
+                    rows={8}
+                    maxLength={400000}
+                    placeholder="Paste narration or numbered panel blocks"
+                    value={d.script}
+                    onChange={(e) => edit({ script: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Panel directions · optional
+                  <textarea
+                    aria-label="Panel directions"
+                    maxLength={100000}
+                    rows={4}
+                    placeholder={"Panel 1\nEditing: Slow zoom, fog"}
+                    value={d.panelNotes || ""}
+                    onChange={(e) => edit({ panelNotes: e.target.value })}
+                  />
+                </label>
+                {plan.error && <p className="warn">{plan.error}</p>}
+                {plan.warnings.slice(0, 2).map((w, i) => (
+                  <small key={i}>{w}</small>
+                ))}
+              </article>
+              <article>
+                <h3>3. Choose a style</h3>
+                <Pick
+                  label="Editing style"
+                  options={presets}
+                  value={d.style}
+                  on={(style) => edit({ style })}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={d.burn}
+                    onChange={(e) =>
+                      edit({
+                        burn: e.target.checked,
+                        karaoke: e.target.checked && !!d.karaoke,
+                      })
+                    }
+                  />{" "}
+                  Show subtitles
+                </label>
+                <details>
+                  <summary>Advanced timing & captions</summary>
+                  <label>
+                    Synchronization
+                    <select
+                      aria-label="Synchronization"
+                      value={d.syncMode ?? "fast"}
+                      onChange={(e) =>
+                        edit({
+                          syncMode: e.target.value as Draft["syncMode"],
+                          autoMatch: e.target.value !== "manual",
+                        })
+                      }
+                    >
+                      <option value="fast">Automatic · local</option>
+                      <option value="smart">
+                        Speech recognition · optional
+                      </option>
+                      <option value="manual">Manual Sync</option>
+                    </select>
+                  </label>
+                  {d.syncMode === "smart" ? (
+                    <>
+                      <label>
+                        Speech language
+                        <select
+                          value={d.speechLanguage ?? ""}
+                          onChange={(e) =>
+                            edit({ speechLanguage: e.target.value })
+                          }
+                        >
+                          <option value="">Follow script</option>
+                          <option value="english">English</option>
+                          <option value="hindi">Hindi</option>
+                        </select>
+                      </label>
+                      <small>
+                        Whisper Tiny runs locally. First use needs about 102 MB
+                        to download and 150 MB of free space.
+                      </small>
+                    </>
+                  ) : (
+                    <small>
+                      {d.syncMode === "manual"
+                        ? "Start with independent tracks. Adjust timings on the timeline."
+                        : "Estimates timing from narration length and pauses."}
+                    </small>
+                  )}
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={d.syncMode === "smart"}
+                      checked={
+                        d.usePanelTimes !== false && d.syncMode !== "smart"
+                      }
+                      onChange={(e) =>
+                        edit({ usePanelTimes: e.target.checked })
+                      }
+                    />{" "}
+                    Use pasted times
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!d.karaoke}
+                      onChange={(e) =>
+                        edit({ karaoke: e.target.checked, burn: true })
+                      }
+                    />{" "}
+                    Highlight spoken words
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!d.timingLocked}
+                      onChange={(e) => edit({ timingLocked: e.target.checked })}
+                    />{" "}
+                    Lock manual timings
+                  </label>
+                  <button
+                    onClick={() =>
+                      edit({
+                        syncMode: "fast",
+                        autoMatch: true,
+                        usePanelTimes: false,
+                        timingLocked: false,
+                        speechLanguage: "",
+                      })
+                    }
+                  >
+                    Reset sync settings
+                  </button>
+                </details>
+              </article>
+            </div>
+            {d.panels.length > 0 && (
+              <section className="panelStrip">
+                <div className="row">
+                  <strong>Panel styles</strong>
+                  <small>Auto follows your directions or editing style.</small>
+                  <button onClick={() => go(0)}>Edit panels</button>
+                </div>
+                <div className="styleRail">
+                  {d.panels.map((panel, i) => (
+                    <label key={panel.id}>
+                      <Crop panel={panel} id={id} />
+                      Panel {i + 1}
+                      <select
+                        aria-label={`Panel ${i + 1} style`}
+                        value={d.panelStyles?.[panel.id] || ""}
+                        onChange={(e) =>
+                          edit({
+                            panelStyles: {
+                              ...d.panelStyles,
+                              [panel.id]: e.target.value,
+                            },
+                          })
+                        }
+                      >
+                        <option value="">Auto</option>
+                        {presets.map((name) => (
+                          <option key={name}>{name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              </section>
+            )}
+            <div className="row next">
+              <small aria-live="polite">
+                {!d.panels.length
+                  ? "Add images or a PDF to start."
+                  : plan.error
+                    ? "Check your panel directions."
+                    : !count
+                      ? "Add your narration script."
+                      : d.timingLocked
+                        ? "Unlock manual timings in Advanced timing & captions."
+                        : shotLabel +
+                          " · " +
+                          (ready
+                            ? "Synced automatically · " + d.timing
+                            : d.voice
+                              ? "Fit to voiceover"
+                              : "Silent draft")}
+              </small>
+              <Button
+                disabled={
+                  !!plan.error ||
+                  !d.panels.length ||
+                  (!d.script.trim() && !plan.rows.length) ||
+                  !!d.timingLocked
+                }
+                onClick={async () => {
+                  if (!ready) return run("generate-timeline");
+                  try {
+                    await save();
+                    go(4);
+                  } catch (error) {
+                    warn(
+                      error instanceof Error ? error.message : String(error),
+                    );
+                  }
+                }}
+              >
+                {ready
+                  ? "Open timeline"
+                  : repair && count
+                    ? "Rebuild as " + shotLabel
+                    : d.syncMode === "manual"
+                      ? "Build timeline"
+                      : d.clips.length
+                        ? "Rebuild timeline"
+                        : "Create timeline"}{" "}
+                <ArrowRight />
+              </Button>
+            </div>
+          </div>
+        )}
         {step < 4 && (
           <div className="sectionHead">
             <h2>
@@ -546,7 +1058,7 @@ function Workspace({ initial }: { initial: Project }) {
                 [
                   "Choose a reading order, then import your artwork.",
                   "Add your voiceover or continue without audio.",
-                  "Use one line per panel. Add individual editing directions in Style.",
+                  "Use one line per panel or paste a numbered script.",
                   "Choose a look for the video. You can adjust individual shots later.",
                 ][step]
               }
@@ -663,10 +1175,14 @@ function Workspace({ initial }: { initial: Project }) {
                 onChange={(e) => edit({ intensity: +e.target.value })}
               />
             </label>
-            <PanelBox id={id} d={d} edit={edit} plan={plan} />
+            {plan.error && (
+              <p className="warn" role="alert">
+                {plan.error}
+              </p>
+            )}
           </>
         )}
-        {(step === 2 || step === 3) && !plan.rows[0]?.end && (
+        {!deviceMode && (step === 2 || step === 3) && !plan.rows[0]?.end && (
           <article className="syncBar">
             <div>
               <label>
@@ -729,7 +1245,9 @@ function Workspace({ initial }: { initial: Project }) {
                   {board ? "Back to timeline" : "Storyboard"}
                 </button>
                 <small>{d.timing || "Timeline"} </small>
-                <button onClick={() => go(2)}>Sync from script</button>
+                {!deviceMode && (
+                  <button onClick={() => go(2)}>Sync from script</button>
+                )}
               </div>
               {board ? (
                 <Storyboard
@@ -866,6 +1384,12 @@ function Workspace({ initial }: { initial: Project }) {
           <>
             <h2>Subtitles</h2>
             <p>{d.timing || "Build a timeline first."}</p>
+            {deviceMode && d.transcript.length > 0 && (
+              <details>
+                <summary>Compare recognized words</summary>
+                <p>{d.transcript.map((w) => w.text).join(" ")}</p>
+              </details>
+            )}
             <div className="row">
               <label>
                 <input

@@ -1,6 +1,6 @@
-import { panelPlan } from "../panel-plan";
+import { panelPresets } from "../panel-plan";
+import { schedule } from "./sync";
 import { uid, type Project, type Panel, type Draft, type Clip } from "../api";
-import styles from "../scene-styles.json";
 
 export type Tick = (percent: number, message: string) => void;
 export function detect(
@@ -114,13 +114,16 @@ export async function ingest(
       d.voice = track;
       d.transcript = [];
       d.pauses = [];
-      let start = 0;
-      for (let i = 0; i < peaks.length; i++)
-        if (peaks[i] > 0.025) {
-          if (((i - start) * step) / 24000 > 0.35 && start > 0)
-            d.pauses.push(((i + start) * step) / 48000);
-          start = i + 1;
-        }
+      let silent = 0;
+      for (let i = 0; i < samples.length; i += 480) {
+        let energy = 0;
+        for (let j = i; j < Math.min(i + 480, samples.length); j++)
+          energy += samples[j] ** 2;
+        if (energy / 480 > 0.0001) {
+          if (silent >= 10 && i > silent * 480) d.pauses.push(i / 24000);
+          silent = 0;
+        } else silent++;
+      }
     } else if (role === "music") d.music = track;
     else d.sounds.push(track);
     files.set(p.id + "/" + file, f);
@@ -228,163 +231,86 @@ export async function ingest(
     d.timing = "New pages added. Rebuild the timeline to include them.";
 }
 
-export function build(d: Draft, shots: boolean) {
+export function build(d: Draft, shots: boolean, tick?: Tick) {
   const n = d.panels.length;
   if (shots && !n) throw Error("Add pages first.");
-  const script = d.script.replaceAll("**", "");
-  const scenes = script
-    .split(/(?=^\s*Panel[ \t]+\d+\b)/gim)
-    .filter((s) => /voiceover\s*:/i.test(s));
-  const plan = panelPlan(d);
-  if (plan.error) throw Error(plan.error);
-  const groups = plan.rows.length
-    ? plan.rows.map((r) => ({
-        text: r.voice,
-        ids: [r.number - 1],
-        name: r.name,
-        preset: r.options,
-      }))
-    : scenes.length
-      ? scenes.map((s) => {
-          const h = s.match(/Panel\s+(\d+)[ —–:-]*(.*)/i),
-            voice = s.match(/voiceover:\s*(.+)/i);
-          const notes = s.match(/editing:\s*(.+)/i)?.[1] || "";
-          const style =
-            Object.keys(styles).find((k) =>
-              notes.toLowerCase().includes(k.toLowerCase()),
-            ) ||
-            (/fog|heartbeat/i.test(notes)
-              ? "Dark Arrival"
-              : /glow|shake/i.test(notes)
-                ? "Power Reveal"
-                : /sepia/i.test(notes)
-                  ? "Flashback"
-                  : "");
-          return {
-            text: voice?.[1].replace(/[“”"]/g, "") || "",
-            ids: [Number(h?.[1]) - 1],
-            name: h?.[2],
-            preset: styles[style as keyof typeof styles],
-          };
-        })
-      : script
-          .replace(/\[SCENE\s+\d+\]/gi, "\n")
-          .split(/(?=\[PANEL\s+\d+)/i)
-          .flatMap((s) => {
-            const m = s.match(/\[PANEL\s+(\d+)(?:\s*-\s*(\d+))?\]/i);
-            if (
-              m &&
-              (+m[1] < 1 || +(m[2] || m[1]) > n || +(m[2] || m[1]) < +m[1])
-            )
-              throw Error("Check the panel range.");
-            return (
-              m ? [s.replace(m[0], "")] : s.split(/(?<=[.!?।。])\s+|\n+/)
-            ).map((text) => ({
-              text: text.trim(),
-              ids: m
-                ? Array.from(
-                    { length: +(m[2] || m[1]) - +m[1] + 1 },
-                    (_, i) => +m[1] - 1 + i,
-                  )
-                : [],
-              name: "",
-              preset: undefined,
-            }));
-          });
-  const lines = groups.filter((x) => x.text);
-  if (!lines.length) throw Error("Paste your script first.");
-  const words = lines.map((x) => x.text.split(/\s+/).length),
-    sum = words.reduce((a, b) => a + b);
-  const pace = d.pace ?? 1,
-    duration = d.voice
-      ? (d.voice.length - d.voice.trim) / pace + d.voice.start
-      : Math.max(3, n * 2.5, sum / 2.45);
-  let start = 0,
-    read = 0;
+  const { cuts, timing, explicit } = schedule(d, tick);
+  tick?.(90, "Applying effects");
   const clips: Clip[] = [];
-  d.captions = lines.map(({ text, ids, name, preset }, i) => {
-    read += words[i];
-    let end = (duration * read) / sum;
-    if (d.voice && d.autoMatch !== false && i < lines.length - 1) {
-      const candidates = d.pauses
-        .map((t) => (t - d.voice!.trim) / pace + d.voice!.start)
-        .filter(
-          (t) =>
-            t > start + 0.1 && t < duration - 0.1 && Math.abs(t - end) < 0.55,
-        );
-      end =
-        candidates.sort((a, b) => Math.abs(a - end) - Math.abs(b - end))[0] ??
-        end;
-    }
-    if (!plan.rows[0]?.end && duration < lines.length * 0.1)
-      throw Error("Recording too short for this many lines.");
-    end = Math.min(
-      duration - (lines.length - i - 1) * 0.1,
-      Math.max(start + 0.1, end),
-    );
-    const row = plan.rows[i];
-    if (row?.end != null) {
-      start = row.start!;
-      end = row.end;
-    }
-    const caption = { text: row?.subtitle ?? text, start, end };
+  d.captions = cuts.flatMap(({ captions }) =>
+    captions.map((a) => ({ ...a, id: uid() })),
+  );
+  for (const { row, start, end, confidence, sourceStart } of cuts) {
+    const k = row.number - 1,
+      seconds = end - start,
+      override = d.panelStyles?.[d.panels[k]?.id],
+      preset = override
+        ? { brightness: 0, ...panelPresets[override] }
+        : row.options,
+      name = row.name;
     if (shots) {
-      const a = Math.floor((i * n) / lines.length),
-        b = Math.floor(((i + 1) * n) / lines.length);
-      const order = ids.length
-        ? ids
-        : Array.from({ length: Math.max(1, b - a) }, (_, j) => a + j);
-      const seconds = (end - start) / order.length;
-      if (seconds < 0.09999)
-        throw Error(
-          "This scene is too short. Use fewer panels or a longer recording.",
-        );
-      for (const k of order) {
-        if (!d.panels[k]) throw Error("Panel number outside this project");
-        const [motion, transition, effect] = (
-          {
-            Clean: ["Still", "Cut", "None"],
-            Action: ["Shake", "Flash", "Speed lines"],
-            Horror: ["Zoom in", "Fade", "Fog"],
-            Manhwa: ["Down", "Fade", "None"],
-            Emotional: ["Zoom out", "Fade", "None"],
-            Comedy: ["Focus", "Cut", "None"],
-            Shorts: ["Zoom in", "Cut", "None"],
-          } as Record<string, string[]>
-        )[d.style] || [
-          ["Zoom in", "Right", "Zoom out"][clips.length % 3],
-          "Fade",
-          "Dust",
-        ];
-        clips.push({
-          id: uid(),
-          panel: d.panels[k].id,
-          seconds,
-          motion,
-          transition,
-          effect,
-          brightness: d.style === "Horror" ? -0.16 : 0,
-          contrast: 1,
-          saturation: 1,
-          focus: [0.5, 0.5],
-          zoom: 1,
-          overlay: "",
-          match: ids.length ? "Script marker" : "Estimated · reading order",
-          sceneName: name,
-          voiceText: row?.voice,
-          ...preset,
-        });
-      }
+      const [motion, transition, effect] = (
+        {
+          Clean: ["Still", "Cut", "None"],
+          Action: ["Shake", "Flash", "Speed lines"],
+          Horror: ["Zoom in", "Fade", "Fog"],
+          Manhwa: ["Down", "Fade", "None"],
+          Emotional: ["Zoom out", "Fade", "None"],
+          Comedy: ["Focus", "Cut", "None"],
+          Shorts: ["Zoom in", "Cut", "None"],
+        } as Record<string, string[]>
+      )[d.style] || [
+        ["Zoom in", "Right", "Zoom out"][clips.length % 3],
+        "Fade",
+        "Dust",
+      ];
+      clips.push({
+        id: uid(),
+        panel: d.panels[k].id,
+        seconds,
+        motion,
+        transition,
+        effect,
+        brightness: d.style === "Horror" ? -0.16 : 0,
+        contrast: 1,
+        saturation: 1,
+        focus: [0.5, 0.5],
+        zoom: 1,
+        overlay: "",
+        sourceStart,
+        sourceEnd:
+          sourceStart == null
+            ? undefined
+            : sourceStart + seconds * (d.pace ?? 1),
+        confidence,
+        match: explicit ? "Script marker" : "Estimated · reading order",
+        sceneName: name,
+        voiceText: row.voice,
+        ...preset,
+      });
     }
-    start = end;
-    return caption;
-  });
+  }
+  tick?.(96, "Building timeline");
   if (shots) {
-    d.clips = clips;
+    d.clips = clips.map((c, i) => {
+      const existing = d.clips[i];
+      if (
+        !existing ||
+        existing.voiceText !== c.voiceText ||
+        clips.length !== d.clips.length
+      )
+        return c;
+      return {
+        ...c,
+        id: existing.id,
+        ...(existing.match === "Manual selection" && !explicit
+          ? { panel: existing.panel, match: existing.match }
+          : {}),
+      };
+    });
+    d.linked = d.syncMode !== "manual";
+    d.automaticTimeline = d.linked;
     if (d.style === "Shorts") d.ratio = "9:16";
   }
-  d.timing = plan.rows[0]?.end
-    ? "Pasted timing · Panel numbers"
-    : "Estimated timing · " +
-      (lines.some((l) => l.ids.length) ? "Panel markers" : "Reading order");
+  d.timing = timing;
 }
