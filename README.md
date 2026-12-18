@@ -111,22 +111,6 @@ Choose **Storyboard** on the Timeline to see each shot next to its caption and t
 
 You can also paste a numbered script like this in Script and choose **Auto-sync now**. Use panel numbers from the library. Voiceover supplies caption text. Written timestamps before Voiceover are informational. The recording and selected pace determine timing. Editing uses preset names or keywords, including fog, glow, shake and sepia. The optional Tone line overrides the preset. Rebuilding replaces timeline edits.
 
-```text
-Panel 1 — The return
-00:00–00:05
-Voiceover: The valley fell silent.
-Editing: Dark Arrival
-Tone: Deep
-
-Panel 2 — The signal
-Voiceover: A light appeared in the tower.
-Editing: Power Reveal
-
-Panel 3 — Before the storm
-Voiceover: Years earlier, the tower was home.
-Editing: Flashback, no sound
-```
-
 ## Transitions
 
 Select a shot on the **Timeline**, then scroll the shot settings to **Transition**. Choose a transition, set its duration from 0.1 to 1.5 seconds and press **Preview** to see the rendered result. **Apply transition to all shots** copies the style and duration across the sequence. Undo reverses that edit.
