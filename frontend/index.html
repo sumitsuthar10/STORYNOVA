@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' blob: data:; font-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="icon" href="/studio.svg" type="image/svg+xml" />
+    <meta name="description" content="Create manga and comic videos in your browser with panel framing, voiceover timing, motion effects, subtitles and on-device export." />
+    <meta name="theme-color" content="#0e0d14" />
+    <title>Storynova · Manga Video Studio</title>
+  </head>
+  <body style="margin: 0">
+    <div id="root"></div>
+    <script type="module" src="/device.tsx"></script>
+  </body>
+</html>

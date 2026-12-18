@@ -1,0 +1,6 @@
+{
+  "framework": null,
+  "buildCommand": "npm run build:device",
+  "outputDirectory": "dist",
+  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+}

@@ -1,0 +1,42 @@
+{
+  "name": "manga-studio",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --webpack",
+    "build": "next build --webpack",
+    "start": "next start",
+    "test": "playwright test",
+    "build:public": "node build-device.mjs --accounts",
+    "start:public": "node --env-file-if-exists=.env server.mjs",
+    "build:device": "node build-device.mjs",
+    "serve:device": "vite preview --host 127.0.0.1 --port 4173 --strictPort"
+  },
+  "dependencies": {
+    "@clerk/backend": "^3.40.0",
+    "@clerk/react": "^6.22.3",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
+    "@fontsource-variable/outfit": "^5.3.1",
+    "@fontsource/noto-sans-devanagari": "^5.3.2",
+    "@playwright/test": "^1.66.0",
+    "@radix-ui/react-slot": "^1.5.3",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "class-variance-authority": "^0.7.1",
+    "fflate": "^0.8.4",
+    "idb": "^8.0.4",
+    "lucide-react": "^1.94.0",
+    "mediabunny": "^1.66.8",
+    "next": "^16.5.3",
+    "pdfjs-dist": "^6.5.438",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4",
+    "wavesurfer.js": "^8.1.2",
+    "zustand": "^5.1.0"
+  }
+}

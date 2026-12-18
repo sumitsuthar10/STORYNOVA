@@ -1,0 +1,16 @@
+node_modules/
+.next/
+.venv/
+*.tsbuildinfo
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.env
+test-results/
+frontend/dist/
+/STORYNOVA-public.zip
+
+frontend/site/
+frontend/.accounts/
+
+frontend/release/

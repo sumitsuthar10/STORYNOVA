@@ -1,0 +1,62 @@
+{
+  "Dark Arrival": {
+    "tone": "Deep",
+    "motion": "Zoom in",
+    "effect": "Drifting fog",
+    "cue": "Heartbeat",
+    "transition": "Crossfade",
+    "brightness": -0.12,
+    "contrast": 1.12,
+    "saturation": 0.85
+  },
+  "Power Reveal": {
+    "tone": "Powerful",
+    "motion": "Shake",
+    "effect": "Glow",
+    "cue": "Bass impact",
+    "transition": "Flash",
+    "brightness": 0,
+    "contrast": 1.15,
+    "saturation": 1.2
+  },
+  "Flashback": {
+    "tone": "Warm",
+    "motion": "Right",
+    "effect": "Sepia",
+    "cue": "Chime",
+    "transition": "Dissolve",
+    "brightness": 0.04,
+    "contrast": 0.96,
+    "saturation": 0.85
+  },
+  "Quiet Rain": {
+    "tone": "Distant",
+    "motion": "Zoom out",
+    "effect": "Rain",
+    "cue": "None",
+    "transition": "Fade",
+    "brightness": -0.05,
+    "contrast": 1,
+    "saturation": 0.7
+  },
+  "Action Burst": {
+    "tone": "Bright",
+    "motion": "Left",
+    "effect": "Speed lines",
+    "cue": "Bass impact",
+    "transition": "Slide left",
+    "brightness": 0,
+    "contrast": 1.2,
+    "saturation": 1.1
+  },
+  "Dialogue": {
+    "tone": "Original",
+    "motion": "Still",
+    "effect": "None",
+    "cue": "None",
+    "transition": "Cut",
+    "brightness": 0,
+    "contrast": 1,
+    "saturation": 1
+  }
+}
